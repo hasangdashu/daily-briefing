@@ -2,7 +2,7 @@ name: Daily News Briefing
 
 on:
   schedule:
-    # 贝鲁特时间每天 07:00 与 14:00（覆盖冬令时 UTC+2 -> 05:00, 12:00）
+    # 贝鲁特时间每天 07:00 与 14:00（冬令时 UTC+2 -> 05:00, 12:00；夏令时 UTC+3 可改为 '0 4,11 * * *'）
     - cron: '0 5,12 * * *'
   workflow_dispatch:
 
@@ -31,10 +31,10 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: python main.py
 
-      - name: 提交并推送生成的网页
+      - name: 提交并推送生成的网页与归档
         run: |
           git config --global user.name "AI Assistant"
           git config --global user.email "assistant@github.com"
-          git add index.html
-          git commit -m "Update daily briefing" || exit 0
+          git add index.html archive/
+          git commit -m "Update daily briefing and archive" || exit 0
           git push
