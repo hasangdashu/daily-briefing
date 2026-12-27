@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 from openai import OpenAI, APIConnectionError, APITimeoutError
 
 BEIRUT_TZ = ZoneInfo("Asia/Beirut")
-ITEMS_PER_SOURCE = 12       # 每个网站抓取候选条数
+ITEMS_PER_SOURCE = 6        # 控制单源抓取量，避免上下文过长导致截断
 MAX_AGE_HOURS = 24          # 严格限制只抓取最近 24 小时内的新闻
 MODEL_NAME = "deepseek-chat"
 
@@ -152,7 +152,7 @@ SCRAPER = cloudscraper.create_scraper(
 
 
 def is_within_24_hours(entry) -> bool:
-    """检查 RSS 条目发布时间是否在最近 24 小时内；无明确时间戳的默认保留交由模型二次核验"""
+    """检查 RSS 条目发布时间是否在最近 24 小时内"""
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     cutoff = now_utc - datetime.timedelta(hours=MAX_AGE_HOURS)
 
@@ -200,7 +200,7 @@ def parse_rss(url: str, source_name: str) -> list[str]:
             if not is_within_24_hours(entry):
                 continue
             title = entry.get("title", "").strip()
-            summary = BeautifulSoup(entry.get("summary", ""), "html.parser").get_text(" ", strip=True)[:280]
+            summary = BeautifulSoup(entry.get("summary", ""), "html.parser").get_text(" ", strip=True)[:180]
             link = entry.get("link", "").strip()
             pub_str = entry.get("published") or entry.get("updated") or "最近24小时内"
             if title and link:
@@ -298,34 +298,32 @@ def summarize_and_translate(raw_news: str) -> str:
     client = OpenAI(
         api_key=api_key,
         base_url=base_url,
-        timeout=90.0,
-        max_retries=1,
+        timeout=180.0,
+        max_retries=2,
     )
 
     prompt = f"""
     你是一位资深的驻黎巴嫩及中东新闻情报分析师。当前黎巴嫩时间为 {now_beirut_str}。
-    请阅读以下从黎巴嫩及中东主流媒体、智库抓取的最新新闻条目，完成筛选、去重、翻译为专业流畅的简体中文，并严格按照以下 9 个固定板块进行归类整理：
+    请阅读以下从黎巴嫩及中东主流媒体、智库抓取的最新新闻条目，完成筛选、去重、翻译为专业流畅的简体中文，并严格按照以下 9 个固定板块依次输出：
 
-    1. 【黎巴嫩内政】
-    2. 【黎巴嫩外交】
-    3. 【黎巴嫩美国互动】
-    4. 【黎以关系】
-    5. 【美伊冲突】
-    6. 【叙利亚问题】（着重关注叙利亚内政、外交及反恐事务）
-    7. 【土耳其及中东各国动态】
-    8. 【地区反恐】
-    9. 【中国新闻】（重点关注：所有涉及中国、中国外交、中企/经贸合作、中国对黎巴嫩及中东地区援助或表态的新闻，作为重点详尽推送）
+    1. 【中国新闻】（最高优先级！全面筛选所有涉及中国、中国外交、中企/经贸合作、中国对黎巴嫩及中东地区援助或表态的新闻，不限条数详尽呈现）
+    2. 【黎巴嫩内政】
+    3. 【黎巴嫩外交】
+    4. 【黎巴嫩美国互动】
+    5. 【黎以关系】
+    6. 【美伊冲突】
+    7. 【叙利亚问题】（着重关注叙利亚内政、外交及反恐事务）
+    8. 【土耳其及中东各国动态】
+    9. 【地区反恐】
 
     输出要求（必须严格遵守）：
-    1. **严格时间过滤**：只允许收录最近 24 小时内（以当前时间 {now_beirut_str} 为准）发生或发布的最新新闻，如果发现明显属于 24 小时之前的旧闻，必须直接剔除！
+    1. **严格时间过滤**：只允许收录最近 24 小时内（以当前时间 {now_beirut_str} 为准）发生或发布的最新新闻，超过 24 小时的旧闻必须剔除。
     2. 本简报聚焦【黎巴嫩】及中东局势，严禁将“黎巴嫩”误写为“利比亚”！
-    3. 必须且只能按上述 9 个板块依次列出，每个板块使用 <h3>【板块名称】</h3> 作为标题，严禁自行新增或修改板块名称。
-    4. 在【叙利亚问题】板块中，优先筛选并着重呈现叙利亚内政动态、对外关系/外交动向以及反恐行动与安全局势相关内容。
-    5. 在【中国新闻】板块中，务必全面筛选素材中所有与中国（China / Chinese / Beijing）相关的新闻动态（包括中国与黎巴嫩、叙利亚、伊朗、海湾国家及中东多边事务的互动），作为重点板块详尽呈现，不要遗漏。
-    6. 如果某个板块在本轮 24 小时内的新闻中确实没有相关报道，请在该板块下写：<p style="color:#888;">本时段暂无相关重要动态。</p>，不要编造新闻。
-    7. 每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>（标注来源媒体，如 [L'Orient Today]）、2-3 句话的客观核心摘要，以及原链接（格式：<a href="链接" target="_blank">阅读原文</a>）。
-    8. 若同一事件被多家媒体报道，请合并为一条并综合关键信息，保留最具代表性的原文链接。
-    9. 直接输出 HTML 片段（仅包含 <h3>、<ul>、<li>、<p>、<strong>、<a> 等标签），严禁输出 ```html 代码块标记或多余开场白。
+    3. 必须且只能按上述 9 个板块依次全部列出，每个板块使用 <h3>【板块名称】</h3> 作为标题，确保全部 9 个板块完整输出，绝不遗漏。
+    4. **控制篇幅**：除【中国新闻】外，其余板块每个最多精选 3～5 条最具情报价值的新闻，每条摘要控制在 1～2 句客观精炼的中文，避免输出过长被截断。
+    5. 如果某个板块在本轮 24 小时内确实没有相关报道，请在该板块下写：<p style="color:#888;">本时段暂无相关重要动态。</p>，不要编造新闻。
+    6. **保留全部相关链接**：每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>、精炼摘要，以及**所有涉及该事件的新闻原文链接**。若同一事件有多家媒体报道并被合并为一条，必须把每家来源的链接全部列出（格式示例：<a href="链接1" target="_blank">[来源1]</a> <a href="链接2" target="_blank">[来源2]</a>），严禁只保留 1 个链接！
+    7. 直接输出 HTML 片段（仅包含 <h3>、<ul>、<li>、<p>、<strong>、<a> 等标签），严禁输出 ```html 代码块标记或多余开场白。
 
     原始新闻素材：
     {raw_news}
@@ -334,13 +332,17 @@ def summarize_and_translate(raw_news: str) -> str:
     last_error = None
     for attempt in range(1, 4):
         try:
-            print(f"正在调用 DeepSeek 模型: {MODEL_NAME} (第 {attempt} 次尝试) ...")
+            print(f"正在调用模型: {MODEL_NAME} (第 {attempt} 次尝试) ...")
             response = client.chat.completions.create(
                 model=MODEL_NAME,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2,
+                max_tokens=16384,
             )
-            print("模型生成成功！")
+            finish_reason = response.choices[0].finish_reason
+            print(f"模型生成结束，finish_reason={finish_reason}")
+            if finish_reason == "length":
+                print("警告：输出达到 max_tokens 上限，可能被截断！")
             text = (response.choices[0].message.content or "").strip()
             text = text.replace("```html", "").replace("```", "").strip()
             return text
@@ -359,7 +361,7 @@ def summarize_and_translate(raw_news: str) -> str:
 def generate_html(content: str):
     now_beirut = datetime.datetime.now(BEIRUT_TZ)
     timestamp_str = now_beirut.strftime("%Y-%m-%d %H:%M")
-    period_label = "每日简报 (07:00)"
+    period_label = "早间简报 (07:00)" if now_beirut.hour < 12 else "午间简报 (14:00)"
 
     html_template = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -374,7 +376,7 @@ def generate_html(content: str):
         h3 {{ color: #0056b3; margin-top: 28px; padding-left: 10px; border-left: 4px solid #0056b3; background: #f8fafc; padding-top: 6px; padding-bottom: 6px; }}
         ul {{ padding-left: 20px; }}
         li {{ margin-bottom: 14px; }}
-        a {{ color: #0056b3; text-decoration: none; font-size: 0.9em; margin-left: 6px; }}
+        a {{ color: #0056b3; text-decoration: none; font-size: 0.9em; margin-right: 8px; white-space: nowrap; }}
         a:hover {{ text-decoration: underline; }}
         .meta {{ color: #666; font-size: 0.92em; margin-bottom: 20px; }}
         .footer {{ text-align: center; margin-top: 30px; font-size: 0.85em; color: #888; }}
