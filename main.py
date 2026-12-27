@@ -1,4 +1,6 @@
 import os
+import re
+import glob
 import time
 import datetime
 import calendar
@@ -15,6 +17,8 @@ BEIRUT_TZ = ZoneInfo("Asia/Beirut")
 ITEMS_PER_SOURCE = 6        # 控制单源抓取量，避免上下文过长导致截断
 MAX_AGE_HOURS = 24          # 严格限制只抓取最近 24 小时内的新闻
 MODEL_NAME = "deepseek-chat"
+ARCHIVE_DIR = "archive"
+RETENTION_DAYS = 30
 
 # 覆盖 17 个中东/黎巴嫩新闻源 + 1 个中东涉华专题定向检索源
 NEWS_SOURCES = [
@@ -358,12 +362,56 @@ def summarize_and_translate(raw_news: str) -> str:
     raise last_error
 
 
-def generate_html(content: str):
-    now_beirut = datetime.datetime.now(BEIRUT_TZ)
-    timestamp_str = now_beirut.strftime("%Y-%m-%d %H:%M")
-    period_label = "早间简报 (07:00)" if now_beirut.hour < 12 else "午间简报 (14:00)"
+def cleanup_old_archives(retention_days: int = RETENTION_DAYS):
+    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    cutoff = datetime.datetime.now(BEIRUT_TZ) - datetime.timedelta(days=retention_days)
+    pattern = re.compile(r"^(\d{4}-\d{2}-\d{2})-(\d{4})\.html$")
 
-    html_template = f"""<!DOCTYPE html>
+    for path in glob.glob(os.path.join(ARCHIVE_DIR, "*.html")):
+        filename = os.path.basename(path)
+        match = pattern.match(filename)
+        if not match:
+            continue
+        file_dt = datetime.datetime.strptime(
+            f"{match.group(1)} {match.group(2)}", "%Y-%m-%d %H%M"
+        ).replace(tzinfo=BEIRUT_TZ)
+        if file_dt < cutoff:
+            os.remove(path)
+            print(f"已清理过期归档: {filename}")
+
+
+def build_archive_nav_html(current_archive_name: str, is_archive_page: bool) -> str:
+    files = sorted(glob.glob(os.path.join(ARCHIVE_DIR, "*.html")), reverse=True)
+    if not files:
+        return ""
+
+    prefix = "" if is_archive_page else f"{ARCHIVE_DIR}/"
+    links = []
+    for path in files[:60]:
+        name = os.path.basename(path)
+        label = name.replace(".html", "")
+        active_class = ' class="active"' if name == current_archive_name else ""
+        links.append(f'<a href="{prefix}{name}"{active_class}>{label}</a>')
+
+    return (
+        '<div class="history">'
+        '<div class="history-title">历史归档（近 30 天，直接平铺）：</div>'
+        '<div class="history-list">' + "".join(links) + "</div>"
+        "</div>"
+    )
+
+
+def render_briefing_document(
+    content: str,
+    timestamp_str: str,
+    period_label: str,
+    current_archive_name: str,
+    is_archive_page: bool,
+) -> str:
+    nav_html = build_archive_nav_html(current_archive_name, is_archive_page)
+    back_link = '<p><a href="../index.html">← 返回最新简报</a></p>' if is_archive_page else ""
+
+    return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
@@ -378,22 +426,57 @@ def generate_html(content: str):
         li {{ margin-bottom: 14px; }}
         a {{ color: #0056b3; text-decoration: none; font-size: 0.9em; margin-right: 8px; white-space: nowrap; }}
         a:hover {{ text-decoration: underline; }}
-        .meta {{ color: #666; font-size: 0.92em; margin-bottom: 20px; }}
+        .meta {{ color: #666; font-size: 0.92em; margin-bottom: 14px; }}
+        .history {{ background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin-bottom: 22px; font-size: 0.88em; line-height: 1.8; }}
+        .history-title {{ font-weight: 600; margin-bottom: 6px; color: #374151; }}
+        .history-list a {{ display: inline-block; background: #fff; border: 1px solid #d1d5db; border-radius: 6px; padding: 2px 8px; margin: 0 6px 6px 0; font-size: 0.82em; }}
+        .history-list a.active {{ background: #0056b3; color: #fff; border-color: #0056b3; font-weight: 600; }}
         .footer {{ text-align: center; margin-top: 30px; font-size: 0.85em; color: #888; }}
     </style>
 </head>
 <body>
     <div class="container">
+        {back_link}
         <h1>📰 黎巴嫩及中东局势简报 · {period_label}</h1>
-        <p class="meta">更新时间：{timestamp_str}（黎巴嫩时间 Asia/Beirut） ｜ 覆盖 17 个重点媒体与智库 + 涉华专题检索（仅近 24 小时动态）</p>
+        <p class="meta">更新时间：{timestamp_str}（黎巴嫩时间 Asia/Beirut） ｜ 覆盖 17 个重点媒体与智库 + 涉华专题检索（仅近 24 小时动态 · 自动保留近 30 天归档）</p>
+        {nav_html}
         {content}
     </div>
     <div class="footer">由个人 AI 情报助手自动抓取并生成</div>
 </body>
 </html>"""
 
+
+def generate_html(content: str):
+    now_beirut = datetime.datetime.now(BEIRUT_TZ)
+    timestamp_str = now_beirut.strftime("%Y-%m-%d %H:%M")
+    period_label = "早间简报 (07:00)" if now_beirut.hour < 12 else "午间简报 (14:00)"
+    archive_name = now_beirut.strftime("%Y-%m-%d-%H%M.html")
+
+    cleanup_old_archives(RETENTION_DAYS)
+
+    archive_path = os.path.join(ARCHIVE_DIR, archive_name)
+    with open(archive_path, "w", encoding="utf-8") as f:
+        f.write(
+            render_briefing_document(
+                content=content,
+                timestamp_str=timestamp_str,
+                period_label=period_label,
+                current_archive_name=archive_name,
+                is_archive_page=True,
+            )
+        )
+
     with open("index.html", "w", encoding="utf-8") as f:
-        f.write(html_template)
+        f.write(
+            render_briefing_document(
+                content=content,
+                timestamp_str=timestamp_str,
+                period_label=period_label,
+                current_archive_name=archive_name,
+                is_archive_page=False,
+            )
+        )
 
 
 if __name__ == "__main__":
@@ -405,6 +488,6 @@ if __name__ == "__main__":
 
     print("正在使用大模型分类、翻译与总结...")
     briefing = summarize_and_translate(news)
-    print("正在生成网页 index.html...")
+    print("正在生成网页 index.html 与归档...")
     generate_html(briefing)
     print("简报生成完成！")
