@@ -2,8 +2,8 @@ name: Daily News Briefing
 
 on:
   schedule:
-    # 覆盖黎巴嫩每天 07:00 的冬令时(UTC+2 -> 05:00)及夏令时(UTC+3 -> 04:00)
-    - cron: '0 4,5 * * *'
+    # 贝鲁特时间每天 07:00 与 14:00（覆盖冬令时 UTC+2 -> 05:00, 12:00）
+    - cron: '0 5,12 * * *'
   workflow_dispatch:
 
 permissions:
