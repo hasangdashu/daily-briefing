@@ -14,13 +14,13 @@ from bs4 import BeautifulSoup
 from openai import OpenAI, APIConnectionError, APITimeoutError
 
 BEIRUT_TZ = ZoneInfo("Asia/Beirut")
-ITEMS_PER_SOURCE = 6        # 控制单源抓取量，避免上下文过长导致截断
+ITEMS_PER_SOURCE = 15       # 提高单源抓取量，确保内容更丰富、尽量不漏新闻
 MAX_AGE_HOURS = 24          # 严格限制只抓取最近 24 小时内的新闻
 MODEL_NAME = "deepseek-chat"
 ARCHIVE_DIR = "archive"
 RETENTION_DAYS = 30
 
-# 覆盖 17 个中东/黎巴嫩新闻源 + 1 个中东涉华专题定向检索源
+# 覆盖 17 个中东/黎巴嫩新闻源 + 2 个涉华专题定向检索源（广域 + 指定站内）
 NEWS_SOURCES = [
     {
         "name": "NNA 黎巴嫩国家通讯社",
@@ -137,7 +137,24 @@ NEWS_SOURCES = [
     },
     {
         "name": "中东及黎巴嫩涉华专题检索",
-        "rss": "https://news.google.com/rss/search?q=(China+OR+Chinese+OR+Beijing)+(Lebanon+OR+%22Middle+East%22+OR+Syria+OR+Iran+OR+Gaza+OR+Saudi+OR+UAE)+when:1d&hl=en-US&gl=US&ceid=US:en",
+        "rss": "https://news.google.com/rss/search?q=(China+OR+Chinese+OR+Beijing)+(Lebanon+OR+%22Middle+East%22+OR+Syria+OR+Iran+OR+Gaza+OR+Saudi+OR+UAE+OR+Turkey)+when:1d&hl=en-US&gl=US&ceid=US:en",
+        "url": "",
+        "base": "",
+        "domain": "",
+    },
+    {
+        "name": "指定17站涉华定向检索",
+        "rss": (
+            "https://news.google.com/rss/search?q="
+            "(China+OR+Chinese+OR+Beijing)+("
+            "site:nna-leb.gov.lb+OR+site:naharnet.com+OR+site:english.alarabiya.net+OR+"
+            "site:today.lorientlejour.com+OR+site:haaretz.com+OR+site:al-akhbar.com+OR+"
+            "site:lbcgroup.tv+OR+site:thebeiruter.com+OR+site:english.almayadeen.net+OR+"
+            "site:reuters.com+OR+site:thenationalnews.com+OR+site:middleeastmonitor.com+OR+"
+            "site:arabcenterdc.org+OR+site:washingtoninstitute.org+OR+site:dw.com+OR+"
+            "site:lebanon24.com+OR+site:aljazeera.com"
+            ")+when:1d&hl=en-US&gl=US&ceid=US:en"
+        ),
         "url": "",
         "base": "",
         "domain": "",
@@ -204,7 +221,7 @@ def parse_rss(url: str, source_name: str) -> list[str]:
             if not is_within_24_hours(entry):
                 continue
             title = entry.get("title", "").strip()
-            summary = BeautifulSoup(entry.get("summary", ""), "html.parser").get_text(" ", strip=True)[:180]
+            summary = BeautifulSoup(entry.get("summary", ""), "html.parser").get_text(" ", strip=True)[:260]
             link = entry.get("link", "").strip()
             pub_str = entry.get("published") or entry.get("updated") or "最近24小时内"
             if title and link:
@@ -308,25 +325,24 @@ def summarize_and_translate(raw_news: str) -> str:
 
     prompt = f"""
     你是一位资深的驻黎巴嫩及中东新闻情报分析师。当前黎巴嫩时间为 {now_beirut_str}。
-    请阅读以下从黎巴嫩及中东主流媒体、智库抓取的最新新闻条目，完成筛选、去重、翻译为专业流畅的简体中文，并严格按照以下 9 个固定板块依次输出：
+    请阅读以下从黎巴嫩及中东主流媒体、智库及涉华定向检索抓取的最新新闻条目，完成筛选、去重、翻译为专业流畅的简体中文，并严格按照以下 8 个固定板块依次输出：
 
-    1. 【中国新闻】（最高优先级！全面筛选所有涉及中国、中国外交、中企/经贸合作、中国对黎巴嫩及中东地区援助或表态的新闻，不限条数详尽呈现）
-    2. 【黎巴嫩内政】
-    3. 【黎巴嫩外交】
+    1. 【中国新闻】（最高优先级！全面收录原始素材中所有涉及中国、中国外交、中企/经贸合作、中国对黎巴嫩及中东地区援助或表态的新闻，特别是来自上述 17 个重点媒体及涉华专题检索的 24 小时内全部涉华消息，不设条数上限，尽可能详尽呈现）
+    2. 【黎巴嫩内政】（全面覆盖黎巴嫩国内政治、经济、社会、民生、文化、旅游、科技等各个方面，并重点包括总统、总理、议长等黎巴嫩国家领导人的国内活动情况，不要只挑零星小事，尽可能丰富全面）
+    3. 【黎巴嫩外交】（全面包括黎巴嫩与全球各国及国际组织的外交互动、访问、协议与表态情况）
     4. 【黎巴嫩美国互动】
     5. 【黎以关系】
     6. 【美伊冲突】
     7. 【叙利亚问题】（着重关注叙利亚内政、外交及反恐事务）
-    8. 【土耳其及中东各国动态】
-    9. 【地区反恐】
+    8. 【中东各国动态】（囊括土耳其及中东各国的主要政治、经济、外交、安全新闻，并将所有“地区反恐”相关动态一并纳入本板块，不再单设地区反恐板块）
 
     输出要求（必须严格遵守）：
     1. **严格时间过滤**：只允许收录最近 24 小时内（以当前时间 {now_beirut_str} 为准）发生或发布的最新新闻，超过 24 小时的旧闻必须剔除。
     2. 本简报聚焦【黎巴嫩】及中东局势，严禁将“黎巴嫩”误写为“利比亚”！
-    3. 必须且只能按上述 9 个板块依次全部列出，每个板块使用 <h3>【板块名称】</h3> 作为标题，确保全部 9 个板块完整输出，绝不遗漏。
-    4. **控制篇幅**：除【中国新闻】外，其余板块每个最多精选 3～5 条最具情报价值的新闻，每条摘要控制在 1～2 句客观精炼的中文，避免输出过长被截断。
+    3. 必须且只能按上述 8 个板块依次全部列出，每个板块使用 <h3>【板块名称】</h3> 作为标题，确保全部 8 个板块完整输出，绝不遗漏。
+    4. **内容充实**：不要过度精简删减。每个板块请尽可能全面收录有价值的新闻，每条新闻用 2～3 句专业客观的中文交代清楚时间、人物、事件背景与核心进展。
     5. 如果某个板块在本轮 24 小时内确实没有相关报道，请在该板块下写：<p style="color:#888;">本时段暂无相关重要动态。</p>，不要编造新闻。
-    6. **保留全部相关链接**：每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>、精炼摘要，以及**所有涉及该事件的新闻原文链接**。若同一事件有多家媒体报道并被合并为一条，必须把每家来源的链接全部列出（格式示例：<a href="链接1" target="_blank">[来源1]</a> <a href="链接2" target="_blank">[来源2]</a>），严禁只保留 1 个链接！
+    6. **保留全部相关链接**：每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>、详细摘要，以及**所有涉及该事件的新闻原文链接**。若同一事件有多家媒体报道并被合并为一条，必须把每家来源的链接全部列出（格式示例：<a href="链接1" target="_blank">[来源1]</a> <a href="链接2" target="_blank">[来源2]</a>），严禁只保留 1 个链接！
     7. 直接输出 HTML 片段（仅包含 <h3>、<ul>、<li>、<p>、<strong>、<a> 等标签），严禁输出 ```html 代码块标记或多余开场白。
 
     原始新闻素材：
@@ -394,10 +410,10 @@ def build_archive_nav_html(current_archive_name: str, is_archive_page: bool) -> 
         links.append(f'<a href="{prefix}{name}"{active_class}>{label}</a>')
 
     return (
-        '<div class="history">'
-        '<div class="history-title">历史归档（近 30 天，直接平铺）：</div>'
+        '<details class="history">'
+        f'<summary class="history-title">历史归档（近 30 天，共 {len(files)} 期 · 点击展开）</summary>'
         '<div class="history-list">' + "".join(links) + "</div>"
-        "</div>"
+        "</details>"
     )
 
 
@@ -427,8 +443,9 @@ def render_briefing_document(
         a {{ color: #0056b3; text-decoration: none; font-size: 0.9em; margin-right: 8px; white-space: nowrap; }}
         a:hover {{ text-decoration: underline; }}
         .meta {{ color: #666; font-size: 0.92em; margin-bottom: 14px; }}
-        .history {{ background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin-bottom: 22px; font-size: 0.88em; line-height: 1.8; }}
-        .history-title {{ font-weight: 600; margin-bottom: 6px; color: #374151; }}
+        .history {{ background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 14px; margin-bottom: 22px; font-size: 0.88em; line-height: 1.8; }}
+        .history-title {{ font-weight: 600; color: #374151; cursor: pointer; user-select: none; }}
+        .history-list {{ margin-top: 10px; }}
         .history-list a {{ display: inline-block; background: #fff; border: 1px solid #d1d5db; border-radius: 6px; padding: 2px 8px; margin: 0 6px 6px 0; font-size: 0.82em; }}
         .history-list a.active {{ background: #0056b3; color: #fff; border-color: #0056b3; font-weight: 600; }}
         .footer {{ text-align: center; margin-top: 30px; font-size: 0.85em; color: #888; }}
@@ -438,7 +455,7 @@ def render_briefing_document(
     <div class="container">
         {back_link}
         <h1>📰 黎巴嫩及中东局势简报 · {period_label}</h1>
-        <p class="meta">更新时间：{timestamp_str}（黎巴嫩时间 Asia/Beirut） ｜ 覆盖 17 个重点媒体与智库 + 涉华专题检索（仅近 24 小时动态 · 自动保留近 30 天归档）</p>
+        <p class="meta">更新时间：{timestamp_str}（黎巴嫩时间 Asia/Beirut） ｜ 覆盖 17 个重点媒体与智库 + 涉华定向检索（仅近 24 小时动态 · 自动保留近 30 天归档）</p>
         {nav_html}
         {content}
     </div>
