@@ -310,40 +310,27 @@ def normalize_base_url(raw_url: str) -> str:
     return cleaned.rstrip("/")
 
 
-def summarize_and_translate(raw_news: str) -> str:
-    api_key = (os.environ.get("LLM_API_KEY") or "").strip().strip('"').strip("'")
-    base_url = normalize_base_url(os.environ.get("LLM_BASE_URL", ""))
-
-    now_beirut_str = datetime.datetime.now(BEIRUT_TZ).strftime("%Y-%m-%d %H:%M")
-
-    client = OpenAI(
-        api_key=api_key,
-        base_url=base_url,
-        timeout=180.0,
-        max_retries=2,
-    )
-
+def _call_section_batch(
+    client: OpenAI,
+    raw_news: str,
+    now_beirut_str: str,
+    batch_title: str,
+    sections_spec: str,
+) -> str:
     prompt = f"""
     你是一位资深的驻黎巴嫩及中东新闻情报分析师。当前黎巴嫩时间为 {now_beirut_str}。
-    请阅读以下从黎巴嫩及中东主流媒体、智库及涉华定向检索抓取的最新新闻条目，完成筛选、去重、翻译为专业流畅的简体中文，并严格按照以下 8 个固定板块依次输出：
+    请阅读以下最新新闻素材，完成筛选、去重、翻译为专业流畅的简体中文，本次只输出【{batch_title}】包含的以下固定板块（严格按顺序，不要输出其他板块）：
 
-    1. 【中国新闻】（最高优先级！全面收录原始素材中所有涉及中国、中国外交、中企/经贸合作、中国对黎巴嫩及中东地区援助或表态的新闻，特别是来自上述 17 个重点媒体及涉华专题检索的 24 小时内全部涉华消息，不设条数上限，尽可能详尽呈现）
-    2. 【黎巴嫩内政】（全面覆盖黎巴嫩国内政治、经济、社会、民生、文化、旅游、科技等各个方面，并重点包括总统、总理、议长等黎巴嫩国家领导人的国内活动情况，不要只挑零星小事，尽可能丰富全面）
-    3. 【黎巴嫩外交】（全面包括黎巴嫩与全球各国及国际组织的外交互动、访问、协议与表态情况）
-    4. 【黎巴嫩美国互动】
-    5. 【黎以关系】
-    6. 【美伊冲突】
-    7. 【叙利亚问题】（着重关注叙利亚内政、外交及反恐事务）
-    8. 【中东各国动态】（囊括土耳其及中东各国的主要政治、经济、外交、安全新闻，并将所有“地区反恐”相关动态一并纳入本板块，不再单设地区反恐板块）
+    {sections_spec}
 
     输出要求（必须严格遵守）：
-    1. **严格时间过滤**：只允许收录最近 24 小时内（以当前时间 {now_beirut_str} 为准）发生或发布的最新新闻，超过 24 小时的旧闻必须剔除。
-    2. 本简报聚焦【黎巴嫩】及中东局势，严禁将“黎巴嫩”误写为“利比亚”！
-    3. 必须且只能按上述 8 个板块依次全部列出，每个板块使用 <h3>【板块名称】</h3> 作为标题，确保全部 8 个板块完整输出，绝不遗漏。
-    4. **内容充实**：不要过度精简删减。每个板块请尽可能全面收录有价值的新闻，每条新闻用 2～3 句专业客观的中文交代清楚时间、人物、事件背景与核心进展。
-    5. 如果某个板块在本轮 24 小时内确实没有相关报道，请在该板块下写：<p style="color:#888;">本时段暂无相关重要动态。</p>，不要编造新闻。
-    6. **保留全部相关链接**：每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>、详细摘要，以及**所有涉及该事件的新闻原文链接**。若同一事件有多家媒体报道并被合并为一条，必须把每家来源的链接全部列出（格式示例：<a href="链接1" target="_blank">[来源1]</a> <a href="链接2" target="_blank">[来源2]</a>），严禁只保留 1 个链接！
-    7. 直接输出 HTML 片段（仅包含 <h3>、<ul>、<li>、<p>、<strong>、<a> 等标签），严禁输出 ```html 代码块标记或多余开场白。
+    1. **严格时间过滤**：只允许收录最近 24 小时内（以 {now_beirut_str} 为准）发生或发布的最新新闻，超时剔除。
+    2. 聚焦【黎巴嫩】及中东局势，严禁将“黎巴嫩”误写为“利比亚”。
+    3. 每个板块使用 <h3>【板块名称】</h3> 作为标题，全部列出，不得遗漏。
+    4. 内容尽量充实客观，每条新闻用 1～2 句精炼中文交代核心进展；【中国新闻】尽可能全面覆盖素材中的涉华报道。
+    5. 若本时段无相关报道，写：<p style="color:#888;">本时段暂无相关重要动态。</p>。
+    6. 每条新闻使用 <li> 标签，包含：<strong>中文标题</strong>、摘要，以及**所有涉及该事件的新闻原文链接**（格式：<a href="链接1" target="_blank">[来源1]</a> <a href="链接2" target="_blank">[来源2]</a>）。
+    7. 直接输出 HTML 片段，严禁输出 ```html 标记或多余开场白。
 
     原始新闻素材：
     {raw_news}
@@ -352,30 +339,78 @@ def summarize_and_translate(raw_news: str) -> str:
     last_error = None
     for attempt in range(1, 4):
         try:
-            print(f"正在调用模型: {MODEL_NAME} (第 {attempt} 次尝试) ...")
+            print(f"正在调用模型生成 [{batch_title}] ({MODEL_NAME}, 第 {attempt} 次) ...")
             response = client.chat.completions.create(
                 model=MODEL_NAME,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.2,
-                max_tokens=16384,
+                max_tokens=8192,
             )
-            finish_reason = response.choices[0].finish_reason
-            print(f"模型生成结束，finish_reason={finish_reason}")
-            if finish_reason == "length":
-                print("警告：输出达到 max_tokens 上限，可能被截断！")
-            text = (response.choices[0].message.content or "").strip()
+            choice = response.choices[0]
+            usage = getattr(response, "usage", None)
+            usage_info = (
+                f"prompt={usage.prompt_tokens}, completion={usage.completion_tokens}, total={usage.total_tokens}"
+                if usage else "usage=N/A"
+            )
+            print(f"[{batch_title}] 完成，finish_reason={choice.finish_reason} | {usage_info}")
+            if choice.finish_reason == "length":
+                print(f"警告：[{batch_title}] 输出达到 max_tokens 上限，可能被截断！")
+            text = (choice.message.content or "").strip()
             text = text.replace("```html", "").replace("```", "").strip()
             return text
         except (APIConnectionError, APITimeoutError) as e:
-            print(f"网络连接/超时异常 (第 {attempt} 次): {e} | 底层原因: {repr(e.__cause__)}")
+            print(f"[{batch_title}] 网络/超时异常 (第 {attempt} 次): {e} | 底层原因: {repr(e.__cause__)}")
             last_error = e
             if attempt < 3:
                 time.sleep(3)
         except Exception as e:
-            print(f"接口调用异常: {type(e).__name__}: {e}")
+            print(f"[{batch_title}] 接口异常: {type(e).__name__}: {e}")
             raise
-
     raise last_error
+
+
+def summarize_and_translate(raw_news: str) -> str:
+    api_key = (os.environ.get("LLM_API_KEY") or "").strip().strip('"').strip("'")
+    base_url = normalize_base_url(os.environ.get("LLM_BASE_URL", ""))
+    now_beirut_str = datetime.datetime.now(BEIRUT_TZ).strftime("%Y-%m-%d %H:%M")
+
+    # 适度裁剪总输入长度，避免单次请求上下文过大
+    trimmed_news = raw_news[:45000]
+
+    client = OpenAI(
+        api_key=api_key,
+        base_url=base_url,
+        timeout=180.0,
+        max_retries=2,
+    )
+
+    part1 = _call_section_batch(
+        client,
+        trimmed_news,
+        now_beirut_str,
+        "上半部 1-4",
+        """
+        1. 【中国新闻】（最高优先级！全面收录素材中涉及中国、外交、经贸、援助或表态的新闻）
+        2. 【黎巴嫩内政】（覆盖政治、经济、社会、文化、旅游、科技及总统、总理、议长等领导人国内活动）
+        3. 【黎巴嫩外交】（覆盖黎巴嫩与全球各国及国际组织的外交互动）
+        4. 【黎巴嫩美国互动】
+        """,
+    )
+
+    part2 = _call_section_batch(
+        client,
+        trimmed_news,
+        now_beirut_str,
+        "下半部 5-8",
+        """
+        5. 【黎以关系】
+        6. 【美伊冲突】
+        7. 【叙利亚问题】（着重关注叙利亚内政、外交及反恐事务）
+        8. 【中东各国动态】（囊括土耳其及中东各国主要新闻，并将地区反恐相关内容并入本板块）
+        """,
+    )
+
+    return f"{part1}\n{part2}".strip()
 
 
 def cleanup_old_archives(retention_days: int = RETENTION_DAYS):
