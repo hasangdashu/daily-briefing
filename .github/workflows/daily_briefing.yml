@@ -1,9 +1,6 @@
 name: Daily News Briefing
 
 on:
-  schedule:
-    # 贝鲁特时间每天 07:00 与 14:00（冬令时 UTC+2 -> 05:00, 12:00；夏令时 UTC+3 可改为 '0 4,11 * * *'）
-    - cron: '0 5,12 * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,6 +9,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
